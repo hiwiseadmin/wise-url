@@ -1,0 +1,137 @@
+<?php
+
+declare(strict_types=1);
+
+namespace wise\url\http;
+
+use wise\url\core\Normalizer;
+use wise\url\core\Space;
+
+/**
+ * 空间调度器（纯逻辑）
+ *
+ * 输入：已选定的空间 + 去掉空间前缀后的路径
+ * 输出：SpaceAction（调用处理器 / 301 / 410 / 404）
+ *
+ * 不实例化控制器、不读 Request、不写 Response——这些由宿主 dispatch 负责。
+ */
+class SpaceDispatcher
+{
+    public function __construct(
+        private Dispatcher $resolver,
+        private HandlerRegistry $handlers,
+    ) {
+    }
+
+    public function dispatch(Space $space, string $rest, int $siteId = 0): SpaceAction
+    {
+        $rest = Normalizer::path($rest);
+
+        $entry = $this->handlers->findEntry($rest, $space->app);
+        if ($entry !== null) {
+            return SpaceAction::call($entry, ['path' => $rest], 'entry');
+        }
+
+        $fallback = $this->handlers->findFallback($space->app);
+        $useNative = $this->handlers->hasHandlers() && $space->prefix === '/';
+
+        if ($fallback !== null && !$useNative) {
+            return SpaceAction::call($fallback, ['path' => $rest]);
+        }
+
+        $fullPath = Normalizer::path($space->prefix . '/' . $rest);
+
+        $resolved = $this->resolver->resolve(
+            '/' . $fullPath,
+            $siteId > 0 ? $siteId : $space->siteId,
+            $space->host
+        );
+
+        if ($resolved->isRedirect()) {
+            return SpaceAction::redirect((string) $resolved->redirect, $resolved->status);
+        }
+
+        if ($resolved->status === 410) {
+            return SpaceAction::gone();
+        }
+
+        if ($resolved->isFound()) {
+            $handler = $this->handlers->findHandler($resolved->type)
+                ?? $this->handlers->findFallback($space->app);
+
+            if ($handler === null) {
+                return SpaceAction::notFound();
+            }
+
+            return SpaceAction::call(
+                $handler,
+                [
+                    'id'    => $resolved->id,
+                    'page'  => $resolved->page,
+                    'type'  => $resolved->type,
+                    'path'  => $rest,
+                ],
+                $resolved->type,
+                $resolved->id,
+                $resolved->page
+            );
+        }
+
+        $fallback = $this->handlers->findFallback($space->app);
+        if ($fallback !== null) {
+            return SpaceAction::call($fallback, ['path' => $rest]);
+        }
+
+        return SpaceAction::notFound();
+    }
+
+    /**
+     * 非规范域 301 目标
+     *
+     * 规则：同站点、`canonical=1`、host 非空且与当前 host 不同、前缀匹配当前路径。
+     * 多个候选取最长前缀。返回 null 表示无需跳转。
+     *
+     * @param Space[] $spaces
+     */
+    public function canonicalTarget(
+        Space $space,
+        string $host,
+        string $path,
+        array $spaces,
+        string $scheme = 'https'
+    ): ?string {
+        if ($space->canonical) {
+            return null;
+        }
+
+        $host = Normalizer::host($host);
+        $origin  = '/' . ltrim($path, '/');
+        $path    = '/' . ltrim(Normalizer::path($path), '/');
+
+        $best    = null;
+        $bestLen = -1;
+
+        foreach ($spaces as $candidate) {
+            if (!$candidate instanceof Space || !$candidate->status || !$candidate->canonical) {
+                continue;
+            }
+            if ($candidate->host === '' || $candidate->siteId !== $space->siteId) {
+                continue;
+            }
+            if (Normalizer::host($candidate->host) === $host) {
+                continue;
+            }
+            if (Normalizer::stripPrefix($path, $candidate->prefix) === null) {
+                continue;
+            }
+
+            $length = strlen(Normalizer::prefix($candidate->prefix));
+            if ($length > $bestLen) {
+                $best    = $candidate;
+                $bestLen = $length;
+            }
+        }
+
+        return $best === null ? null : $scheme . '://' . $best->host . $origin;
+    }
+}

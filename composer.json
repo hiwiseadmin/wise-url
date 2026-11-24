@@ -1,0 +1,71 @@
+{
+    "name": "wiseadmin/wise-url",
+    "description": "WiseAdmin URL 规则引擎 — 方案化 URL 生成与解析、前缀隔离、历史 301、PHPCMS v9 风格规则语法、内置方案与自定义方案",
+    "homepage": "https://github.com/hiwiseadmin/wise-url",
+    "type": "library",
+    "license": "Apache-2.0",
+    "keywords": [
+        "thinkphp",
+        "wiseadmin",
+        "url",
+        "routing",
+        "permalink",
+        "seo"
+    ],
+    "authors": [
+        {
+            "name": "WiseAdmin Team",
+            "email": "wiseadmin@126.com"
+        }
+    ],
+    "require": {
+        "php": ">=8.1",
+        "topthink/framework": "^8.0",
+        "topthink/think-orm": "^3.0",
+        "wiseadmin/wise-support": "1.0.*"
+    },
+    "require-dev": {
+        "phpunit/phpunit": ">=9.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "wise\\url\\": "src/"
+        },
+        "files": [
+            "src/helper.php"
+        ]
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "wise\\url\\test\\": "tests/"
+        }
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true,
+    "extra": {
+        "think": {
+            "services": [
+                "wise\\url\\UrlServiceProvider"
+            ],
+            "config": {
+                "wise-url": "config/wise-url.php"
+            },
+            "publish": {
+                "public": "public/statics/plugins/wise-url"
+            }
+        }
+    },
+    "archive": {
+        "exclude": [
+            "/tests",
+            "/docs",
+            "/.github",
+            "/phpunit.xml",
+            "/.gitattributes",
+            "/.gitignore",
+            "/*.md",
+            "!/README.md",
+            "/qa/"
+        ]
+    }
+}
