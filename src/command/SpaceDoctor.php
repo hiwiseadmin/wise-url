@@ -1,0 +1,265 @@
+<?php
+
+declare(strict_types=1);
+
+namespace wise\url\command;
+
+use think\console\Input;
+use think\console\input\Option;
+use think\console\Output;
+use think\facade\Db;
+use wise\url\core\Space;
+use wise\url\core\SpaceValidator;
+use wise\url\Url;
+
+/**
+ * 空间诊断（只读）
+ *
+ * 检查：表/列是否就绪、空间冲突、根空间独占、canonical、方案绑定、
+ * 白名单配置、301 目标安全、别名前缀孤儿。
+ *
+ * 退出码：0 健康 / 2 存在 error（warning 不影响退出码）。
+ */
+class SpaceDoctor extends AwareCommand
+{
+    protected function configure(): void
+    {
+        $this->setName('wise:url:space:doctor')
+            ->setDescription('诊断 URL 空间（冲突 / 白名单 / canonical / 方案 / 301）')
+            ->addOption('site', null, Option::VALUE_OPTIONAL, '仅检查指定站点（0=全部）', '0')
+            ->addOption('json', null, Option::VALUE_NONE, 'JSON 输出');
+    }
+
+    protected function execute(Input $input, Output $output): int
+    {
+        $siteId   = (int) $input->getOption('site');
+        $errors   = [];
+        $warnings = [];
+
+        if (!$this->hasTable('wise_url_prefix')) {
+            return $this->emitIssue($input, $output, 'URL_SPACE_TABLE_MISSING', 'wise_url_prefix 不存在，请先执行迁移');
+        }
+
+        foreach (['host', 'canonical', 'status'] as $column) {
+            if (!$this->hasColumn($column)) {
+                $errors[] = "wise_url_prefix 缺少列 {$column}（请执行 20261106000008 迁移）";
+            }
+        }
+
+        $spaces = Url::spaces()->list($siteId);
+
+        $seen      = [];
+        $roots     = [];
+        $canonical = [];
+
+        foreach ($spaces as $space) {
+            $label = '#' . $space->id . ' ' . $space->label();
+
+            if ($space->siteId <= 0) {
+                $errors[] = "{$label} site_id 非法";
+            }
+            if ($space->app === '') {
+                $errors[] = "{$label} app 为空";
+            }
+            if ($space->prefix !== '/' && preg_match('#^/[a-z0-9][a-z0-9_\-/]*$#', $space->prefix) !== 1) {
+                $errors[] = "{$label} 前缀格式非法：{$space->prefix}";
+            }
+            if (!SpaceValidator::isValidHost($space->host)) {
+                $errors[] = "{$label} 域名格式非法：{$space->host}";
+            }
+
+            $key = $space->host . '|' . $space->prefix;
+            if (isset($seen[$key])) {
+                $errors[] = "{$label} 与空间 #{$seen[$key]} 冲突（host + prefix 重复）";
+            } else {
+                $seen[$key] = $space->id;
+            }
+
+            if ($space->prefix === '/') {
+                if (isset($roots[$space->host])) {
+                    $errors[] = "域名 {$space->host} 存在多个根空间";
+                }
+                $roots[$space->host] = true;
+            }
+
+            if ($space->canonical && $space->host === '') {
+                $errors[] = "{$label} canonical 不能绑定空 host";
+            }
+            if ($space->canonical) {
+                $canonical[$space->siteId][] = $space->id;
+            }
+
+            if (!$space->status) {
+                $warnings[] = "{$label} 已停用";
+            }
+
+            if ($space->schemeId <= 0) {
+                $warnings[] = "{$label} 未绑定方案";
+            } elseif (Url::schemes()->find($space->schemeId) === null) {
+                $errors[] = "{$label} 激活方案 #{$space->schemeId} 不存在";
+            }
+        }
+
+        foreach ($canonical as $sid => $ids) {
+            if (count($ids) > 1) {
+                $warnings[] = "站点 {$sid} 有多个 canonical 空间：" . implode(',', $ids);
+            }
+        }
+
+        if ((bool) config('wise-url.space.enable', false)
+            && (array) config('wise-url.space.allowed_hosts', []) === []) {
+            $warnings[] = 'space.enable=true 但 allowed_hosts 为空：任意域名都可命中兜底空间';
+        }
+
+        $this->checkRedirects($siteId, $errors, $warnings);
+        $this->checkAliasPrefixes($siteId, $spaces, $warnings);
+
+        $data = [
+            'site_id'  => $siteId,
+            'spaces'   => count($spaces),
+            'errors'   => array_values(array_unique($errors)),
+            'warnings' => array_values(array_unique($warnings)),
+        ];
+
+        $ok = $data['errors'] === [];
+
+        if ($this->jsonMode($input)) {
+            return $this->emit($output, [
+                'ok'      => $ok,
+                'code'    => $ok ? 'URL_SPACE_OK' : 'URL_SPACE_ISSUES',
+                'message' => $ok ? '未发现问题' : '存在需要处理的问题',
+                'data'    => $data,
+            ], $ok ? self::EXIT_OK : self::EXIT_INVALID);
+        }
+
+        $output->writeln(sprintf('<info>空间 %d 个（站点 %s）</info>', count($spaces), $siteId > 0 ? $siteId : '全部'));
+
+        foreach ($data['errors'] as $item) {
+            $output->writeln('  <error>[error]</error> ' . $item);
+        }
+        foreach ($data['warnings'] as $item) {
+            $output->writeln('  <comment>[warn]</comment> ' . $item);
+        }
+
+        $output->writeln($ok ? '<info>未发现 error</info>' : '<error>存在需要处理的 error</error>');
+
+        return $ok ? self::EXIT_OK : self::EXIT_INVALID;
+    }
+
+    /**
+     * @param string[] $errors
+     * @param string[] $warnings
+     */
+    private function checkRedirects(int $siteId, array &$errors, array &$warnings): void
+    {
+        try {
+            $query = Db::name('wise_url_redirect');
+            if ($siteId > 0) {
+                $query->where('site_id', $siteId);
+            }
+            $rows = $query->select()->toArray();
+        } catch (\Throwable) {
+            $warnings[] = 'wise_url_redirect 读取失败（是否已迁移？）';
+
+            return;
+        }
+
+        foreach ($rows as $row) {
+            $id   = (int) ($row['id'] ?? 0);
+            $from = trim((string) ($row['from_pattern'] ?? ''));
+            $to   = trim((string) ($row['to_pattern'] ?? ''));
+
+            if ($from === '') {
+                $errors[] = "301 #{$id} 来源路径为空";
+            }
+            if ($to === '') {
+                $errors[] = "301 #{$id} 目标为空";
+            } elseif (preg_match('#^https?://#i', $to) !== 1
+                && !(str_starts_with($to, '/') && !str_starts_with($to, '//'))) {
+                $errors[] = "301 #{$id} 目标协议非法：{$to}";
+            }
+
+            if (!in_array((int) ($row['status_code'] ?? 301), [301, 302, 410], true)) {
+                $warnings[] = "301 #{$id} 状态码异常：" . ($row['status_code'] ?? '');
+            }
+        }
+    }
+
+    /**
+     * @param Space[] $spaces
+     * @param string[] $warnings
+     */
+    private function checkAliasPrefixes(int $siteId, array $spaces, array &$warnings): void
+    {
+        try {
+            $query = Db::name('wise_url_alias');
+            if ($siteId > 0) {
+                $query->where('site_id', $siteId);
+            }
+            $prefixes = $query->distinct(true)->column('prefix');
+        } catch (\Throwable) {
+            return;
+        }
+
+        $known = [];
+        foreach ($spaces as $space) {
+            $known[$space->prefix] = true;
+        }
+
+        foreach ((array) $prefixes as $prefix) {
+            $prefix = (string) $prefix;
+            if ($prefix !== '' && !isset($known[$prefix])) {
+                $warnings[] = "别名引用了不存在的空间前缀：{$prefix}";
+            }
+        }
+    }
+
+    private function hasTable(string $table): bool
+    {
+        try {
+            $physical = $this->physicalTable($table);
+
+            return Db::query("SHOW TABLES LIKE '{$physical}'") !== [];
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function hasColumn(string $column): bool
+    {
+        try {
+            $physical = $this->physicalTable('wise_url_prefix');
+
+            return Db::query("SHOW COLUMNS FROM `{$physical}` LIKE '{$column}'") !== [];
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * 物理表名（含宿主配置的表前缀，如 ws_）
+     *
+     * `SHOW TABLES / SHOW COLUMNS` 不经过查询构造器，必须显式补前缀，
+     * 否则在带前缀的宿主里会永远判定为「表不存在」。
+     */
+    private function physicalTable(string $table): string
+    {
+        return (string) Db::name($table)->getTable();
+    }
+
+    private function emitIssue(Input $input, Output $output, string $code, string $message): int
+    {
+        if ($this->jsonMode($input)) {
+            return $this->emit($output, [
+                'ok'      => false,
+                'code'    => $code,
+                'message' => $message,
+                'data'    => [],
+            ], self::EXIT_INVALID);
+        }
+
+        $output->writeln('<error>' . $code . ': ' . $message . '</error>');
+
+        return self::EXIT_INVALID;
+    }
+}
