@@ -1,0 +1,77 @@
+<?php
+
+declare(strict_types=1);
+
+namespace wise\url\test\Unit;
+
+use PHPUnit\Framework\TestCase;
+use wise\url\http\HandlerRegistry;
+
+final class HandlerRegistryTest extends TestCase
+{
+    public function testHandlerRegistrationAndOverride(): void
+    {
+        $registry = new HandlerRegistry();
+        $registry->handler('content', 'A@detail');
+        $registry->handler('content', 'B@detail');
+
+        self::assertSame('B@detail', $registry->findHandler('content'));
+        self::assertNull($registry->findHandler('missing'));
+    }
+
+    public function testEntryMatchesLongestPathAndKeepsAppIsolation(): void
+    {
+        $registry = new HandlerRegistry();
+        $registry->entry('feed', 'Feed@index', 'wisecms');
+        $registry->entry('feed/special', 'Feed@special', 'wisecms');
+        $registry->entry('feed', 'Other@index', 'wisedocs');
+
+        self::assertSame('Feed@index', $registry->findEntry('feed', 'wisecms'));
+        self::assertSame('Feed@index', $registry->findEntry('feed/2', 'wisecms'));
+        self::assertSame('Feed@special', $registry->findEntry('feed/special/3', 'wisecms'));
+        self::assertSame('Other@index', $registry->findEntry('feed', 'wisedocs'));
+        self::assertNull($registry->findEntry('feed', 'unknown'));
+    }
+
+    public function testRootEntry(): void
+    {
+        $registry = new HandlerRegistry();
+        $registry->entry('', 'Index@index', 'wisecms');
+
+        self::assertSame('Index@index', $registry->findEntry('', 'wisecms'));
+        self::assertSame('Index@index', $registry->findEntry('/', 'wisecms'));
+        self::assertNull($registry->findEntry('', 'wisedocs'));
+    }
+
+    public function testEntryDoesNotMatchSegmentPrefix(): void
+    {
+        $registry = new HandlerRegistry();
+        $registry->entry('feed', 'Feed@index', 'wisecms');
+
+        self::assertNull($registry->findEntry('feedx', 'wisecms'));
+    }
+
+    public function testFallbackPerApp(): void
+    {
+        $registry = new HandlerRegistry();
+        $registry->fallback('wisecms', 'Url@dispatch');
+
+        self::assertSame('Url@dispatch', $registry->findFallback('wisecms'));
+        self::assertNull($registry->findFallback('wisedocs'));
+    }
+
+    public function testResetClearsAll(): void
+    {
+        $registry = new HandlerRegistry();
+        $registry->handler('content', 'A@detail');
+        $registry->entry('feed', 'Feed@index', 'wisecms');
+        $registry->fallback('wisecms', 'Url@dispatch');
+
+        $registry->reset();
+
+        self::assertNull($registry->findHandler('content'));
+        self::assertNull($registry->findEntry('feed', 'wisecms'));
+        self::assertNull($registry->findFallback('wisecms'));
+        self::assertSame(['handlers' => [], 'entries' => [], 'fallbacks' => []], $registry->all());
+    }
+}
