@@ -1,0 +1,124 @@
+{extend name="__WISE_VIEW__/base" /}
+
+{block name="title"}URL 空间{/block}
+
+{block name="content"}
+<script src="/statics/plugins/wise-url/js/admin/space.js" defer></script>
+
+<div class="app-main container-fluid pt-3">
+    {include file="__WISE_VIEW__/index_header" /}
+
+    <div id="url-space-alert"></div>
+
+    <div class="card">
+        <div class="card-header d-flex align-items-center justify-content-between flex-wrap gap-2">
+            <div>
+                <strong>URL 空间</strong>
+                <span class="text-muted small ms-2">域名 / 前缀 ↔ 插件 / 站点；规则、别名与 301 仍在插件页配置</span>
+            </div>
+            <div class="d-flex gap-2">
+                <button class="btn btn-sm btn-outline-secondary" id="btn-refresh" type="button">
+                    <i class="bi bi-arrow-clockwise"></i> 刷新
+                </button>
+                <button class="btn btn-sm btn-primary" id="btn-create" type="button">
+                    <i class="bi bi-plus-lg"></i> 新增空间
+                </button>
+            </div>
+        </div>
+
+        <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0 ws-table">
+                <thead>
+                    <tr>
+                        <th style="width:70px;">ID</th>
+                        <th>域名</th>
+                        <th style="width:120px;">前缀</th>
+                        <th style="width:140px;">插件</th>
+                        <th style="width:90px;">站点</th>
+                        <th style="width:90px;">规范域</th>
+                        <th style="width:90px;">状态</th>
+                        <th style="width:90px;">方案</th>
+                        <th style="width:150px;" class="text-end">操作</th>
+                    </tr>
+                </thead>
+                <tbody id="space-rows">
+                    <tr><td colspan="9" class="text-center text-muted py-4">加载中…</td></tr>
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card-footer text-muted small">
+            同一「域名 + 前缀」只能绑定一个插件；同一域名下根空间（<code>/</code>）被一个插件占用后，其它插件需使用独立域名。
+            保存后框架按请求读取空间，接入变更监听的插件会自动清缓存，无需清缓存或重启 worker。
+        </div>
+    </div>
+</div>
+
+<div class="modal" id="space-modal" tabindex="-1" style="display:none;background:rgba(0,0,0,.35);">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="space-modal-title">新增空间</h5>
+                <button type="button" class="btn-close" data-space-close="1" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <input type="hidden" id="space-id" value="0">
+
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <label class="form-label">域名</label>
+                        <input type="text" class="form-control" id="space-host" list="space-host-options" placeholder="留空 = 主域名空间">
+                        <datalist id="space-host-options"></datalist>
+                        <div class="form-text">留空表示主域名空间；其它域名必须填写具体域名或 <code>*.example.com</code> 通配。</div>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label">前缀</label>
+                        <input type="text" class="form-control" id="space-prefix" placeholder="/ 或 /cms/">
+                        <div class="form-text"><code>/</code> 表示占根；<code>/cms/</code> 表示目录形态。</div>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label">插件</label>
+                        <div id="space-app-select"></div>
+                        <div class="form-text">仅可选择已安装的插件；副标题标注启用状态与版本。</div>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label">站点 ID</label>
+                        <input type="number" class="form-control" id="space-site-id" min="1" step="1" placeholder="1">
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label">规范域</label>
+                        <select class="form-select" id="space-canonical">
+                            <option value="0">否</option>
+                            <option value="1">是（该域名作为规范域）</option>
+                        </select>
+                        <div class="form-text">仅具体域名可设为规范域；空域名只能作兜底。规范域只归一<strong>同一插件</strong>的其它域名，不会把同站点的其它插件域名跳到这里。</div>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label">初始方案（仅新建）</label>
+                        <div id="space-preset-select"></div>
+                        <div class="form-text">方案会复制入库成为该空间专属副本；创建后切换方案请在插件页操作。</div>
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label d-block">状态</label>
+                        <div class="form-check form-check-inline">
+                            <input class="form-check-input" type="radio" name="space-status" id="space-status-1" value="1" checked>
+                            <label class="form-check-label" for="space-status-1">启用</label>
+                        </div>
+                        <div class="form-check form-check-inline">
+                            <input class="form-check-input" type="radio" name="space-status" id="space-status-0" value="0">
+                            <label class="form-check-label" for="space-status-0">停用</label>
+                        </div>
+                        <div class="form-text">停用后配置保留，但前台不再按该空间接管域名 / 前缀。</div>
+                    </div>
+                </div>
+
+                <div class="alert alert-danger mt-3 mb-0" id="space-form-error" style="display:none;"></div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-space-close="1">取消</button>
+                <button type="button" class="btn btn-primary" id="space-save">保存</button>
+            </div>
+        </div>
+    </div>
+</div>
+{/block}
